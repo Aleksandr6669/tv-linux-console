@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -28,7 +31,10 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Build & Sign APK
+      - name: Run Go unit tests
+        run: cd daemon && go test -v ./...
+
+      - name: Build & Sign Universal APK (armeabi-v7a + arm64-v8a)
         run: bash scripts/build_apk.sh
 
       - name: Upload APK artifact
@@ -37,3 +43,13 @@ jobs:
           name: TVLinuxConsole-apk
           path: dist/TVLinuxConsole.apk
           retention-days: 30
+
+      - name: Publish latest GitHub Release APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest --yes 2>/dev/null || true
+          git push origin :refs/tags/latest 2>/dev/null || true
+          gh release create latest dist/TVLinuxConsole.apk \
+            --title "TV Linux Console (Latest)" \
+            --notes "Universal ARM (armeabi-v7a + arm64-v8a) Android TV APK with ultra-lightweight Alpine Linux 3.21 (~3 MB rootfs), ADB, OpenSSH, Tailscale userspace VPN, Web/QR phone console, and Google AI CLI."

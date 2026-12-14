@@ -12,16 +12,34 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-
-	"github.com/ulikunitz/xz"
 )
 
 const (
-	debianRootfsURL    = "https://github.com/termux/proot-distro/releases/download/v4.29.0/debian-trixie-aarch64-pd-v4.29.0.tar.xz"
-	tailscaleJSONURL   = "https://pkgs.tailscale.com/stable/?mode=json"
-	tailscaleFallback  = "https://pkgs.tailscale.com/stable/tailscale_1.106.5_arm64.tgz"
-	readyMarkerFile    = ".tvlinux_ready_v1"
+	alpineArmv7URL       = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/armv7/alpine-minirootfs-3.21.10-armv7.tar.gz"
+	alpineAarch64URL     = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.10-aarch64.tar.gz"
+	tailscaleJSONURL     = "https://pkgs.tailscale.com/stable/?mode=json"
+	tailscaleArmFallback = "https://pkgs.tailscale.com/stable/tailscale_1.106.5_arm.tgz"
+	tailscale64Fallback  = "https://pkgs.tailscale.com/stable/tailscale_1.106.5_arm64.tgz"
+	readyMarkerFile      = ".tvlinux_alpine_ready_v2"
 )
+
+func isArm64() bool {
+	return runtime.GOARCH == "arm64"
+}
+
+func alpineRootfsURL() string {
+	if isArm64() {
+		return alpineAarch64URL
+	}
+	return alpineArmv7URL
+}
+
+func archDisplayName() string {
+	if isArm64() {
+		return "Alpine Linux ARM64 (aarch64)"
+	}
+	return "Alpine Linux ARMv7 (32-bit)"
+}
 
 type Config struct {
 	DataDir      string
@@ -66,10 +84,7 @@ func (c *Config) PrepareHostDirs() error {
 		return fmt.Errorf("symlink libtalloc.so.2: %w", err)
 	}
 
-	if err := c.writeFakeProc(); err != nil {
-		return err
-	}
-	return nil
+	return c.writeFakeProc()
 }
 
 func (c *Config) writeFakeProc() error {
@@ -148,7 +163,6 @@ func (c *Config) BuildPRootCommand(workdir string, argv ...string) *exec.Cmd {
 		args = append(args, "-b", "/sdcard:/sdcard")
 	}
 
-	// Use /usr/bin/env -i to ensure a clean Linux environment inside Debian
 	args = append(args,
 		"/usr/bin/env", "-i",
 		"HOME=/root",
@@ -165,14 +179,18 @@ func (c *Config) BuildPRootCommand(workdir string, argv ...string) *exec.Cmd {
 	args = append(args, argv...)
 
 	cmd := exec.Command(prootBin, args...)
-	cmd.Env = []string{
+	env := []string{
 		"PATH=/system/bin:/system/xbin",
 		"PROOT_TMP_DIR=" + c.TmpDir(),
 		"PROOT_LOADER=" + filepath.Join(c.NativeLibDir, "libproot_loader.so"),
-		"PROOT_LOADER_32=" + filepath.Join(c.NativeLibDir, "libproot_loader32.so"),
 		"PROOT_NO_SECCOMP=1",
 		"LD_LIBRARY_PATH=" + c.LibShimDir() + ":" + c.NativeLibDir,
 	}
+	loader32 := filepath.Join(c.NativeLibDir, "libproot_loader32.so")
+	if _, err := os.Stat(loader32); err == nil {
+		env = append(env, "PROOT_LOADER_32="+loader32)
+	}
+	cmd.Env = env
 	return cmd
 }
 
@@ -199,7 +217,6 @@ func (c *Config) InstallBundledScripts() error {
 			return err
 		}
 		if e.Name() == "AGENTS.md" {
-			// Don't overwrite user's customized AGENTS.md if it already exists
 			target := filepath.Join(dstWorkspace, "AGENTS.md")
 			if _, err := os.Stat(target); os.IsNotExist(err) {
 				if err := os.WriteFile(target, data, 0o644); err != nil {
@@ -246,7 +263,7 @@ func downloadWithProgress(client *http.Client, url, dstPath string, logf func(st
 			downloaded += int64(n)
 			if total > 0 {
 				pct := int(downloaded * 100 / total)
-				if pct != lastPct && (pct%5 == 0 || pct == 100) {
+				if pct != lastPct && (pct%10 == 0 || pct == 100) {
 					lastPct = pct
 					logf(fmt.Sprintf("\r  [%3d%%] %.1f / %.1f MB", pct, float64(downloaded)/1048576, float64(total)/1048576))
 				}
@@ -266,18 +283,19 @@ func downloadWithProgress(client *http.Client, url, dstPath string, logf func(st
 	return os.Rename(tmpPath, dstPath)
 }
 
-func extractTarXZRootfs(archivePath, destRoot string, logf func(string)) error {
+func extractTarGZRootfs(archivePath, destRoot string, logf func(string)) error {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	xzr, err := xz.NewReader(f)
+	gzr, err := gzip.NewReader(f)
 	if err != nil {
-		return fmt.Errorf("xz reader: %w", err)
+		return fmt.Errorf("gzip reader: %w", err)
 	}
-	tr := tar.NewReader(xzr)
+	defer gzr.Close()
+	tr := tar.NewReader(gzr)
 
 	var count int
 	type deferredLink struct {
@@ -295,18 +313,12 @@ func extractTarXZRootfs(archivePath, destRoot string, logf func(string)) error {
 			return fmt.Errorf("tar read: %w", err)
 		}
 
-		// Strip leading top-level directory (e.g. "debian-trixie-aarch64/")
-		cleanName := filepath.Clean(strings.TrimPrefix(hdr.Name, "./"))
-		parts := strings.SplitN(cleanName, string(os.PathSeparator), 2)
-		if len(parts) < 2 || parts[1] == "" || parts[1] == "." {
-			continue
-		}
-		relPath := parts[1]
-		if strings.HasPrefix(relPath, "..") {
+		relPath := filepath.Clean(strings.TrimPrefix(strings.TrimPrefix(hdr.Name, "./"), "/"))
+		if relPath == "" || relPath == "." || strings.HasPrefix(relPath, "..") {
 			continue
 		}
 
-		// Skip /dev entries (proot binds host /dev)
+		// Skip /dev device nodes (proot binds host /dev)
 		if relPath == "dev" || strings.HasPrefix(relPath, "dev/") {
 			if hdr.Typeflag == tar.TypeDir {
 				_ = os.MkdirAll(filepath.Join(destRoot, relPath), 0o755)
@@ -337,17 +349,17 @@ func extractTarXZRootfs(archivePath, destRoot string, logf func(string)) error {
 			_ = os.Remove(dst)
 			_ = os.Symlink(hdr.Linkname, dst)
 		case tar.TypeLink:
-			lparts := strings.SplitN(filepath.Clean(strings.TrimPrefix(hdr.Linkname, "./")), string(os.PathSeparator), 2)
-			if len(lparts) == 2 {
+			lrel := filepath.Clean(strings.TrimPrefix(strings.TrimPrefix(hdr.Linkname, "./"), "/"))
+			if lrel != "" && !strings.HasPrefix(lrel, "..") {
 				hardlinks = append(hardlinks, deferredLink{
-					target: filepath.Join(destRoot, lparts[1]),
+					target: filepath.Join(destRoot, lrel),
 					link:   dst,
 				})
 			}
 		}
 
 		count++
-		if count%1500 == 0 {
+		if count%500 == 0 {
 			logf(fmt.Sprintf("\r  Extracted %d files...", count))
 		}
 	}
@@ -356,7 +368,6 @@ func extractTarXZRootfs(archivePath, destRoot string, logf func(string)) error {
 		_ = os.MkdirAll(filepath.Dir(hl.link), 0o755)
 		_ = os.Remove(hl.link)
 		if err := os.Link(hl.target, hl.link); err != nil {
-			// Fallback to copy when Android filesystem restricts hardlinks
 			if data, rerr := os.ReadFile(hl.target); rerr == nil {
 				_ = os.WriteFile(hl.link, data, 0o755)
 			}
@@ -367,26 +378,36 @@ func extractTarXZRootfs(archivePath, destRoot string, logf func(string)) error {
 }
 
 func resolveTailscaleURL(client *http.Client) string {
+	fallback := tailscaleArmFallback
+	if isArm64() {
+		fallback = tailscale64Fallback
+	}
 	resp, err := client.Get(tailscaleJSONURL)
 	if err != nil {
-		return tailscaleFallback
+		return fallback
 	}
 	defer resp.Body.Close()
 	var meta struct {
 		Tarballs struct {
+			Arm   string `json:"arm"`
 			Arm64 string `json:"arm64"`
 		} `json:"Tarballs"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&meta); err == nil && meta.Tarballs.Arm64 != "" {
-		return "https://pkgs.tailscale.com/stable/" + meta.Tarballs.Arm64
+	if err := json.NewDecoder(resp.Body).Decode(&meta); err == nil {
+		if isArm64() && meta.Tarballs.Arm64 != "" {
+			return "https://pkgs.tailscale.com/stable/" + meta.Tarballs.Arm64
+		}
+		if !isArm64() && meta.Tarballs.Arm != "" {
+			return "https://pkgs.tailscale.com/stable/" + meta.Tarballs.Arm
+		}
 	}
-	return tailscaleFallback
+	return fallback
 }
 
 func installTailscaleBinaries(client *http.Client, rootfsDir, tmpDir string, logf func(string)) error {
 	url := resolveTailscaleURL(client)
 	tgzPath := filepath.Join(tmpDir, "tailscale.tgz")
-	logf("  Downloading Tailscale ARM64...\r\n")
+	logf("  Downloading Tailscale...\r\n")
 	if err := downloadWithProgress(client, url, tgzPath, logf); err != nil {
 		return err
 	}

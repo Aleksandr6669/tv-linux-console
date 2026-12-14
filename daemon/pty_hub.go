@@ -395,31 +395,31 @@ func (h *TerminalHub) bootstrapIfNeeded() error {
 		return nil
 	}
 
-	h.SetState("bootstrapping", "Initializing Linux environment")
+	h.SetState("bootstrapping", "Initializing "+archDisplayName())
 	h.EmitString("\x1b[2J\x1b[H")
-	h.EmitString("\x1b[1;36m[TV Linux]\x1b[0m First-time setup (64-bit ARM64 Linux + ADB + SSH + Tailscale + Antigravity)\r\n\r\n")
+	h.EmitString("\x1b[1;36m[TV Linux]\x1b[0m First-time setup (" + archDisplayName() + " + ADB + SSH + Tailscale + AI CLI)\r\n\r\n")
 
-	// 1. Download & extract Debian Trixie ARM64 rootfs if /bin/bash isn't present yet
-	if _, err := os.Stat(filepath.Join(h.cfg.RootfsDir(), "bin", "bash")); os.IsNotExist(err) {
-		h.SetState("bootstrapping", "Downloading Debian ARM64 rootfs (~35 MB)")
-		h.EmitString("[1/4] Downloading Debian ARM64 rootfs...\r\n")
-		tarball := filepath.Join(h.cfg.TmpDir(), "debian-arm64.tar.xz")
-		if err := downloadWithProgress(h.client, debianRootfsURL, tarball, h.EmitString); err != nil {
-			return fmt.Errorf("download debian rootfs: %w", err)
+	// 1. Download & extract Alpine 3.21 minirootfs (~3 MB!) if /bin/busybox isn't present yet
+	if _, err := os.Stat(filepath.Join(h.cfg.RootfsDir(), "bin", "busybox")); os.IsNotExist(err) {
+		h.SetState("bootstrapping", "Downloading Alpine minirootfs (~3 MB)")
+		h.EmitString("[1/4] Downloading " + archDisplayName() + " minirootfs (~3 MB)...\r\n")
+		tarball := filepath.Join(h.cfg.TmpDir(), "alpine-minirootfs.tar.gz")
+		if err := downloadWithProgress(h.client, alpineRootfsURL(), tarball, h.EmitString); err != nil {
+			return fmt.Errorf("download alpine rootfs: %w", err)
 		}
-		h.SetState("bootstrapping", "Extracting Debian rootfs")
-		h.EmitString("[2/4] Extracting Linux filesystem...\r\n")
-		if err := extractTarXZRootfs(tarball, h.cfg.RootfsDir(), h.EmitString); err != nil {
-			return fmt.Errorf("extract debian rootfs: %w", err)
+		h.SetState("bootstrapping", "Extracting Alpine rootfs")
+		h.EmitString("[2/4] Extracting ultra-light Linux filesystem...\r\n")
+		if err := extractTarGZRootfs(tarball, h.cfg.RootfsDir(), h.EmitString); err != nil {
+			return fmt.Errorf("extract alpine rootfs: %w", err)
 		}
 		_ = os.Remove(tarball)
 	} else {
-		h.EmitString("[1-2/4] Debian rootfs already extracted.\r\n")
+		h.EmitString("[1-2/4] Alpine rootfs already extracted.\r\n")
 	}
 
-	// 2. Download Tailscale ARM64 static binaries
+	// 2. Download Tailscale static binaries matching TV arch (arm or arm64)
 	if _, err := os.Stat(filepath.Join(h.cfg.RootfsDir(), "usr", "local", "bin", "tailscaled")); os.IsNotExist(err) {
-		h.SetState("bootstrapping", "Downloading Tailscale ARM64")
+		h.SetState("bootstrapping", "Downloading Tailscale")
 		h.EmitString("[3/4] Installing Tailscale VPN (userspace mode)...\r\n")
 		if err := installTailscaleBinaries(h.client, h.cfg.RootfsDir(), h.cfg.TmpDir(), h.EmitString); err != nil {
 			h.EmitString("\x1b[33m  Warning: Tailscale download failed (" + err.Error() + "), continuing...\x1b[0m\r\n")
@@ -434,10 +434,10 @@ func (h *TerminalHub) bootstrapIfNeeded() error {
 		return fmt.Errorf("install bundled scripts: %w", err)
 	}
 
-	// 4. Run in-Linux provisioning script (apt packages, ssh, adb, agy + VA39 auto-patch)
-	h.SetState("bootstrapping", "Installing packages & Antigravity CLI")
-	h.EmitString("[4/4] Installing OpenSSH, ADB, tools, and Google Antigravity CLI...\r\n\r\n")
-	cmd := h.cfg.BuildPRootCommand("/root", "/bin/bash", "/usr/local/bin/tv-setup-linux.sh")
+	// 4. Run in-Linux provisioning script via POSIX /bin/sh (before bash is installed)
+	h.SetState("bootstrapping", "Installing packages & Google CLI")
+	h.EmitString("[4/4] Installing OpenSSH, ADB, tools, and Google AI CLI...\r\n\r\n")
+	cmd := h.cfg.BuildPRootCommand("/root", "/bin/sh", "/usr/local/bin/tv-setup-linux.sh")
 	if err := h.runPTYCommand(cmd); err != nil {
 		return fmt.Errorf("linux setup script exited with error: %w", err)
 	}

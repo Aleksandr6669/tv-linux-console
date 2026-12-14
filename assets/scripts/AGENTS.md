@@ -1,6 +1,6 @@
 # TV Linux Environment Instructions
 
-You are running inside a full Debian ARM64 Linux environment directly on the user's Android TV / Google TV device.
+You are running inside an ultra-lightweight **Alpine Linux** environment directly on the user's Android TV / Google TV device.
 
 ## Available Capabilities
 
@@ -11,16 +11,17 @@ You are running inside a full Debian ARM64 Linux environment directly on the use
 - `tv-adb install <file.apk | https://url/app.apk>` — download (if URL) and install an APK directly onto the TV (`adb install -r`).
 - `adb shell ...` — execute Android TV shell commands (launch apps via `monkey` / `am start`, list packages via `pm list packages`, send key events via `input keyevent`, manage settings, etc.).
 
-### 2. Tailscale VPN (Embedded Userspace Networking)
-- `tv-tailscale status` (or `ts status`) — inspect Tailscale status and peers on the user's tailnet.
-- `tv-tailscale up --hostname=tv-linux` — connect to Tailscale (prints a login URL; the TV screen displays a QR code automatically).
-- `tv-tailscale up --auth-key=<key>` — connect non-interactively using a Tailscale auth key.
-- Local proxies exposed by `tailscaled`: SOCKS5 and HTTP proxy on `127.0.0.1:1055`.
+### 2. Tailscale VPN
+- If the TV runs the official Android Tailscale app (Always-On VPN), Tailscale IPs (`100.x.y.z`) are reachable directly.
+- Embedded userspace Tailscale (`tailscaled`) is also built-in:
+  - `tv-tailscale status` (or `ts status`) — inspect embedded Tailscale status and peers.
+  - `tv-tailscale up --hostname=tv-linux` — connect embedded Tailscale (displays QR code on TV).
+  - `tv-tailscale up --auth-key=<key>` — connect with an auth key.
 
 ### 3. Manage Other Devices via SSH
-- `ssh <user>@<host>` — OpenSSH client is pre-configured (`/root/.ssh/config`) to automatically route Tailscale addresses (`100.*` and `*.ts.net`) through `tailscale nc`.
+- `ssh <user>@<host>` — OpenSSH client is pre-configured (`/root/.ssh/config`) to work seamlessly with both embedded Tailscale (`tailscale nc`) and system Android Tailscale VPN.
 - SSH keypair is pre-generated at `/root/.ssh/id_ed25519` (public key: `/root/.ssh/id_ed25519.pub`).
-- An SSH server (`sshd`) is also running on this TV on port `8022` (accessible over LAN and over Tailscale IP).
+- An SSH server (`sshd`) is running on this TV on port `8022` (accessible over LAN and Tailscale).
 
 ### 4. Install Linux Packages
-- Full Debian ARM64 `apt-get` is available (`apt-get update && apt-get install -y <package>`).
+- Alpine Linux package manager `apk` is available (`apk add --no-cache <package>`).

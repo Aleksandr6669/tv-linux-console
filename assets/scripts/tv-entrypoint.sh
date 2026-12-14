@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 export PATH="/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export TAILSCALE_SOCKET="/run/tailscale/tailscaled.sock"
 export TERM="xterm-256color"
@@ -23,6 +23,8 @@ if [ "$MODE" = "agy" ] && [ -x /root/.local/bin/agy ]; then
     # Signal headless/SSH environment so Google Sign-In uses the clean URL + code flow
     # (detected automatically by TV Linux to show a QR code on screen)
     export SSH_CONNECTION="127.0.0.1 0 127.0.0.1 8022"
+    export NO_BROWSER=true
+    export BROWSER=echo
     export AGY_CLI_DISABLE_AUTO_UPDATE=true
     /root/.local/bin/agy || true
     unset SSH_CONNECTION

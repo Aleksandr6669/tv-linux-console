@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-# 1. Fetch PRoot ARM64 libraries, xterm.js web assets, and CA bundle
+# 1. Fetch PRoot binaries (armeabi-v7a + arm64-v8a), xterm.js web assets, and CA bundle
 bash scripts/fetch_deps.sh
 
 # 2. Generate launcher icon & Leanback TV banner if missing
@@ -12,14 +12,19 @@ if [ ! -f res/drawable/ic_launcher.png ] || [ ! -f res/drawable/tv_banner.png ];
     python3 scripts/gen_assets.py
 fi
 
-# 3. Cross-compile Go ARM64 daemon into jniLibs/arm64-v8a/libtvlinuxd.so
-echo "==> Building libtvlinuxd.so (linux/arm64)..."
+# 3. Cross-compile Go daemon for BOTH armeabi-v7a (32-bit ARMv7) and arm64-v8a (64-bit ARM64)
+echo "==> Building libtvlinuxd.so (armeabi-v7a + arm64-v8a)..."
 (
     cd daemon
+    go mod tidy
+    GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../jniLibs/armeabi-v7a/libtvlinuxd.so .
     GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../jniLibs/arm64-v8a/libtvlinuxd.so .
 )
 
-# 4. Build & sign APK with Android SDK tools (matching artframe-tv style)
+# Remove any stray __pycache__ before packaging assets
+rm -rf assets/scripts/__pycache__ scripts/__pycache__
+
+# 4. Build & sign universal ARM APK with Android SDK tools
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/opt/android-sdk}}"
 BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -n 1)"
 PLAT="$(ls -d "$SDK"/platforms/android-* | sort -V | tail -n 1)"
@@ -43,9 +48,9 @@ rm -rf build/apk && mkdir -p build/apk/gen build/apk/obj build/apk/dex build/apk
 javac -source 11 -target 11 -cp "$AJAR" -d build/apk/obj $(find src build/apk/gen -name '*.java')
 "$BT/d8" --lib "$AJAR" --min-api 24 --output build/apk/dex $(find build/apk/obj -name '*.class')
 
-# Add classes.dex and lib/arm64-v8a/*.so (uncompressed/aligned native libs)
 cp build/apk/dex/classes.dex build/apk/stage/classes.dex
-mkdir -p build/apk/stage/lib/arm64-v8a
+mkdir -p build/apk/stage/lib/armeabi-v7a build/apk/stage/lib/arm64-v8a
+cp jniLibs/armeabi-v7a/lib*.so build/apk/stage/lib/armeabi-v7a/
 cp jniLibs/arm64-v8a/lib*.so build/apk/stage/lib/arm64-v8a/
 
 (
@@ -73,6 +78,7 @@ fi
     --out dist/TVLinuxConsole.apk \
     build/apk/aligned.apk
 
+rm -f dist/TVLinuxConsole.apk.idsig
 "$BT/apksigner" verify --verbose dist/TVLinuxConsole.apk
-echo "==> Built APK:"
+echo "==> Built universal APK (armeabi-v7a + arm64-v8a):"
 ls -lh dist/TVLinuxConsole.apk
