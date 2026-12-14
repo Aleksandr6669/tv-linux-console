@@ -25,6 +25,7 @@ public class MainActivity extends Activity {
     private static final String HEALTH_URL = "http://127.0.0.1:7681/api/info";
 
     private WebView webView;
+    private VoiceBridge voiceBridge;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private volatile boolean loaded = false;
     private long lastBackPressMs = 0L;
@@ -52,6 +53,9 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setMediaPlaybackRequiresUserGesture(false);
 
+        voiceBridge = new VoiceBridge(this, webView);
+        webView.addJavascriptInterface(voiceBridge, "AndroidVoice");
+
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new WebViewClient());
 
@@ -67,6 +71,30 @@ public class MainActivity extends Activity {
         hideSystemUI();
         if (webView != null) {
             webView.requestFocus();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (voiceBridge != null) {
+            voiceBridge.destroy();
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (voiceBridge != null) {
+            voiceBridge.onPermissionResult(requestCode, grantResults);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (voiceBridge != null) {
+            voiceBridge.onActivityResult(requestCode, resultCode, data);
         }
     }
 
@@ -115,6 +143,15 @@ public class MainActivity extends Activity {
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int code = event.getKeyCode();
+            // Remote Search / Voice / Assist button triggers voice assistant directly
+            if (code == KeyEvent.KEYCODE_SEARCH
+                    || code == KeyEvent.KEYCODE_ASSIST
+                    || code == KeyEvent.KEYCODE_VOICE_ASSIST) {
+                if (voiceBridge != null) {
+                    voiceBridge.startListening();
+                }
+                return true;
+            }
             if (code == KeyEvent.KEYCODE_MENU
                     || code == KeyEvent.KEYCODE_INFO
                     || code == KeyEvent.KEYCODE_SETTINGS
@@ -132,6 +169,9 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (voiceBridge != null) {
+            voiceBridge.stopSpeaking();
+        }
         if (webView != null) {
             webView.evaluateJavascript(
                     "(function(){ return !!(window.__tvHandleBack && window.__tvHandleBack()); })()",
@@ -144,7 +184,7 @@ public class MainActivity extends Activity {
                             moveTaskToBack(true);
                         } else {
                             lastBackPressMs = now;
-                            Toast.makeText(MainActivity.this, "Нажми Назад ещё раз чтобы свернуть (Linux продолжит работать в фоне)", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(MainActivity.this, "Нажми Назад ещё раз чтобы свернуть (Linux и ассистент продолжат работать в фоне)", Toast.LENGTH_SHORT).show();
                         }
                     }
             );

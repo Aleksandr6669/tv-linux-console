@@ -1,36 +1,40 @@
-#!/bin/sh
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 
-echo "==> Configuring Alpine Linux 3.21 repositories..."
-cat >/etc/apk/repositories <<'EOF'
-https://dl-cdn.alpinelinux.org/alpine/v3.21/main
-https://dl-cdn.alpinelinux.org/alpine/v3.21/community
-EOF
+export DEBIAN_FRONTEND=noninteractive
 
-echo "==> Installing OpenSSH, ADB, Bash, Git, and core utilities (~15s)..."
-apk update -q
-apk add --no-cache -q \
-    bash \
+echo "==> Updating Debian 13 package lists..."
+apt-get update -qq
+
+echo "==> Installing OpenSSH, ADB, Python, Node.js (MCP runtimes), and core tools..."
+apt-get install -y -qq --no-install-recommends \
     ca-certificates \
     curl \
     wget \
+    gnupg \
     openssh-client \
     openssh-server \
-    android-tools \
+    adb \
     netcat-openbsd \
+    python3 \
+    python3-pip \
+    python3-venv \
+    nodejs \
+    npm \
     git \
     tmux \
     nano \
     less \
     jq \
     iproute2 \
-    shadow \
-    python3
-
-update-ca-certificates >/dev/null 2>&1 || true
+    procps \
+    dbus-x11 \
+    unzip \
+    xz-utils
 
 echo "==> Configuring OpenSSH server (port 8022) and SSH client..."
-mkdir -p /run/sshd /root/.ssh /root/workspace /var/lib/tailscale /var/log /root/.local/bin
+mkdir -p /run/sshd /root/.ssh /root/workspace /root/.local/bin /root/.config/tvlinux \
+         /root/.gemini/antigravity-cli /var/lib/tailscale /var/log
 chmod 700 /root/.ssh
 
 if [ ! -f /etc/ssh/ssh_host_ed25519_key ]; then
@@ -41,23 +45,18 @@ if [ ! -f /root/.ssh/id_ed25519 ]; then
     ssh-keygen -t ed25519 -N "" -f /root/.ssh/id_ed25519 -C "root@tv-linux" >/dev/null 2>&1 || true
 fi
 
-# Configure sshd cleanly on port 8022
-if ! grep -q "# TVLINUX_SSHD_CONFIG" /etc/ssh/sshd_config 2>/dev/null; then
-cat >>/etc/ssh/sshd_config <<'EOF'
-
-# TVLINUX_SSHD_CONFIG
+cat >/etc/ssh/sshd_config.d/99-tvlinux.conf <<'EOF'
 Port 8022
 PermitRootLogin yes
 PasswordAuthentication yes
 PubkeyAuthentication yes
+UsePAM no
 UseDNS no
 Subsystem sftp internal-sftp
 EOF
-fi
 
 echo "root:tvlinux" | chpasswd 2>/dev/null || true
 
-# Configure SSH client to route Tailscale IPs & MagicDNS through embedded userspace Tailscale (or direct if system Tailscale VPN is active)
 if [ ! -f /root/.ssh/config ]; then
 cat >/root/.ssh/config <<'EOF'
 Host 100.* *.ts.net
@@ -72,6 +71,14 @@ EOF
 chmod 600 /root/.ssh/config
 fi
 
+# Initialize shared MCP config skeletons for Antigravity CLI and Gemini CLI
+if [ ! -f /root/.gemini/antigravity-cli/settings.json ]; then
+    printf '{\n  "mcpServers": {}\n}\n' >/root/.gemini/antigravity-cli/settings.json
+fi
+if [ ! -f /root/.gemini/settings.json ]; then
+    printf '{\n  "mcpServers": {}\n}\n' >/root/.gemini/settings.json
+fi
+
 cat >/root/.bashrc <<'EOF'
 export PATH="/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export TAILSCALE_SOCKET="/run/tailscale/tailscaled.sock"
@@ -83,18 +90,17 @@ tailscale() {
     command /usr/local/bin/tailscale --socket=/run/tailscale/tailscaled.sock "$@"
 }
 
-PS1='\[\033[1;32m\]root@tv-linux\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]\$ '
+PS1='\[\033[1;32m\]root@tv-os\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]\$ '
 EOF
 
 ln -sf /usr/local/bin/tv-tailscale /usr/local/bin/ts
 
 ARCH="$(uname -m)"
-echo "==> Detected architecture: $ARCH"
-
+echo "==> Detected Linux architecture: $ARCH"
 export PATH="/root/.local/bin:$PATH"
 
 if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
-    echo "==> Installing Google Antigravity CLI (agy, linux_arm64_musl)..."
+    echo "==> Installing official Google Antigravity CLI (agy, linux_arm64)..."
     if [ ! -x /root/.local/bin/agy ]; then
         curl -fsSL https://antigravity.google/cli/install.sh | bash
     fi
@@ -102,7 +108,7 @@ if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
     if /root/.local/bin/agy --version >/dev/null 2>&1; then
         echo "    Antigravity CLI works natively: $(/root/.local/bin/agy --version 2>&1 | head -n 1)"
     else
-        echo "    Checking Android VA39 / seccomp compatibility..."
+        echo "    Native launch failed; applying Android VA39 / seccomp patch..."
         cp -f /root/.local/bin/agy /root/.local/bin/agy.orig
         if python3 /usr/local/bin/patch_agy_va39.py /root/.local/bin/agy.orig /root/.local/bin/agy.va39; then
             mv -f /root/.local/bin/agy.va39 /root/.local/bin/agy
@@ -111,20 +117,31 @@ if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
         if /root/.local/bin/agy --version >/dev/null 2>&1; then
             echo "    VA39 patched Antigravity CLI works: $(/root/.local/bin/agy --version 2>&1 | head -n 1)"
         else
-            echo "    Warning: agy --version returned non-zero; inspect inside bash."
+            echo "    Installing qemu-user fallback for ARMv8.0 CPUs without LSE..."
+            apt-get install -y -qq --no-install-recommends qemu-user || true
+            if command -v qemu-aarch64 >/dev/null 2>&1; then
+                mv -f /root/.local/bin/agy /root/.local/bin/agy.bin
+                cat >/root/.local/bin/agy <<'WRAPPER'
+#!/usr/bin/env bash
+exec qemu-aarch64 /root/.local/bin/agy.bin "$@"
+WRAPPER
+                chmod 0755 /root/.local/bin/agy
+            fi
         fi
     fi
 else
-    echo "==> 32-bit ARM ($ARCH) detected — installing Node.js + Google Gemini CLI (native 32-bit agent)..."
-    apk add --no-cache -q nodejs npm
+    echo "==> 32-bit Debian ($ARCH) detected — installing Google Gemini CLI (native 32-bit MCP agent)..."
     npm install -g @google/gemini-cli --no-audit --no-fund --loglevel=error
     npm cache clean --force >/dev/null 2>&1 || true
 
-    # Create `agy` wrapper launching Google Gemini CLI seamlessly (and supporting optional remote 64-bit agy over SSH)
     cat >/root/.local/bin/agy <<'EOF'
-#!/bin/bash
+#!/usr/bin/env bash
 export NO_BROWSER=true
 export BROWSER=echo
+if [ -f /root/.config/tvlinux/brain.conf ]; then
+    # shellcheck disable=SC1091
+    source /root/.config/tvlinux/brain.conf
+fi
 if [ -n "${AGY_SSH_HOST:-}" ]; then
     exec ssh -t "$AGY_SSH_HOST" "agy $*"
 fi
@@ -134,4 +151,6 @@ EOF
     echo "    Google CLI ready: $(gemini --version 2>&1 | head -n 1 || echo installed)"
 fi
 
-echo "==> Alpine Linux setup complete!"
+apt-get clean
+rm -rf /var/lib/apt/lists/*
+echo "==> Debian TV OS setup complete!"

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PROMPT="${1:-}"
+CONV_ID="${2:-}"
+
+if [ -z "$PROMPT" ]; then
+    echo "Empty prompt" >&2
+    exit 1
+fi
+
+export PATH="/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export TAILSCALE_SOCKET="/run/tailscale/tailscaled.sock"
+export NO_BROWSER=true
+export BROWSER=echo
+export AGY_CLI_DISABLE_AUTO_UPDATE=true
+
+cd /root/workspace
+
+# Quietly ensure local ADB is connected if TV network ADB (5555) is active
+adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+
+# Optional Remote 64-bit Brain over SSH/Tailscale (configured via System tab -> /api/brain)
+AGY_SSH_HOST=""
+if [ -f /root/.config/tvlinux/brain.conf ]; then
+    # shellcheck disable=SC1091
+    source /root/.config/tvlinux/brain.conf
+fi
+
+if [ -n "$AGY_SSH_HOST" ]; then
+    Q_PROMPT="$(printf '%q' "$PROMPT")"
+    CONV_ARGS=""
+    if [ -n "$CONV_ID" ]; then
+        CONV_ARGS="--conversation $(printf '%q' "$CONV_ID")"
+    fi
+    exec ssh -o BatchMode=yes -o ConnectTimeout=10 "$AGY_SSH_HOST" \
+        "export PATH=\"\$HOME/.local/bin:\$PATH\"; agy -p $Q_PROMPT --output-format stream-json --dangerously-skip-permissions $CONV_ARGS"
+fi
+
+ARCH="$(uname -m)"
+if { [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; } && [ -x /root/.local/bin/agy ]; then
+    ARGS=(-p "$PROMPT" --output-format stream-json --dangerously-skip-permissions)
+    if [ -n "$CONV_ID" ]; then
+        ARGS+=(--conversation "$CONV_ID")
+    fi
+    exec /root/.local/bin/agy "${ARGS[@]}"
+fi
+
+if command -v gemini >/dev/null 2>&1; then
+    exec gemini -p "$PROMPT" --yolo --output-format stream-json
+fi
+
+echo "No Google AI CLI (agy or gemini) found. Run setup from console." >&2
+exit 1

@@ -1,19 +1,21 @@
-# TV Linux Console
+# TV Assistant OS (`com.custom.tvlinux`)
 
-Самостоятельное универсальное Android TV / Google TV приложение (`com.custom.tvlinux`) с поддержкой **32-битных (`armeabi-v7a`)** и **64-битных (`arm64-v8a`)** телевизоров (включая TCL Google TV). Запускает внутри приложения сверхлёгкий **Alpine Linux 3.21** (базовый образ всего **~3 МБ**, ещё легче DietPi/Debian!) без root-прав — с **Google AI CLI (`agy`)**, **ADB**, **SSH**, **Tailscale VPN** и веб-управлением с телефона по QR-коду.
+Персональный голосовой AI-ассистент и консольная Linux-ОС для **Android TV / Google TV** (`armeabi-v7a` + `arm64-v8a`) на базе **минимального Debian 13 (`glibc`)**, **Google Antigravity CLI (`agy`)**, **MCP-серверов**, **ADB**, **OpenSSH** и **Tailscale VPN**.
 
 ## Готовый APK (прямая ссылка)
 - Последняя сборка из GitHub Releases:
   `https://github.com/Aleksandr6669/tv-linux-console/releases/download/latest/TVLinuxConsole.apk`
-- Копия в репозитории: [`dist/TVLinuxConsole.apk`](dist/TVLinuxConsole.apk)
-- Автосборка в **Actions → Build TV Linux Console APK**
+- Автосборка: **Actions → Build TV Linux Console APK**
 
 ## Возможности
-- **Сверхлёгкий Alpine Linux 3.21 (~3 МБ архив)** — разворачивается в разы быстрее Debian и экономит память телевизора; пакеты ставятся через `apk add ...`.
-- **Универсальный APK (`armeabi-v7a` + `arm64-v8a`)**:
-  - На 64-битных ТВ (`arm64-v8a`) устанавливается официальный **Google Antigravity CLI (`agy`, `linux_arm64_musl`)**.
-  - На 32-битных ТВ (`armeabi-v7a`, например TCL Smart_TV_Pro) устанавливается нативный **Google Gemini CLI** с обёрткой `agy` (и возможностью переключиться на 64-битный `agy` по SSH через `AGY_SSH_HOST=user@host`).
-- **Чистый терминал на ТВ** — сразу запускает AI CLI (`agy`); по `/exit` или `Ctrl+D` открывается `bash`.
-- **ADB управление ТВ** — `adb` 35.0.2 + `tv-adb` (`connect`, `pair`, `install <файл-или-url>`).
-- **Tailscale + SSH** — встроенный `tailscaled` (userspace-режим без конфликта с VPN на ТВ), автоматическая совместимость с системным Android Tailscale VPN, `ssh`-клиент и `sshd`-сервер на порту `8022` (пароль по умолчанию `tvlinux`).
-- **QR-код для входа в Google и телефонная веб-консоль (`http://<IP-ТВ>:7681`)** — автоопределение ссылок входа Google / Tailscale, вставка кода авторизации с телефона в одно нажатие, меню на ТВ по кнопке **`Menu` / `Info` / `F1`** или долгому нажатию **`OK`**.
+- **Голосовой AI-ассистент на ТВ** (как Google Assistant, но на базе Antigravity):
+  - Нажатие кнопки **Микрофон / Поиск** на пульте (или кнопки `🎙` на экране) запускает нативное распознавание речи Android (`SpeechRecognizer`, `ru-RU`), отправляет задачу в `agy` (`--output-format stream-json`), показывает выполняемые инструменты в реальном времени и озвучивает ответ через `TextToSpeech`.
+- **Полноценный минимальный Debian 13 (`glibc`) под капотом** (`arm64-v8a` и `armeabi-v7a`):
+  - Совместимость с **MCP-серверами** (`python3`, `pip`, `venv`, `nodejs`, `npm`, `npx`), `apt-get`, `adb`, `openssh` (клиент + сервер на порту `8022`) и встроенным `tailscaled` (userspace-режим + совместимость с системным Android Tailscale).
+  - На 64-битных ТВ устанавливается официальный **Google Antigravity CLI (`agy`)**; на 32-битных (`armeabi-v7a`) — нативный **Google Gemini CLI** с поддержкой MCP, **плюс** возможность указать в настройках удалённый 64-битный мозг по SSH/Tailscale (например, `root@100.82.56.122` на DietPi).
+- **Управление всеми устройствами**:
+  - Самим телевизором по локальному ADB (`tv-adb connect`, `tv-adb install`, запуск приложений, громкость, кнопки пульта).
+  - Всеми остальными устройствами (MacBook, DietPi/Raspberry Pi, ПК, серверы) по SSH через Tailscale.
+  - Любыми внешними сервисами и умным домом через **MCP-серверы** (редактор `mcpServers` JSON доступен прямо с телефона во вкладке **Система / MCP**).
+- **Живая Linux-консоль и телефон-компаньон (`http://<IP-ТВ>:7681`)**:
+  - В любой момент можно переключиться в полную консоль (`xterm.js`), а при первом входе в Google / Tailscale на экране ТВ автоматически появляется **QR-код**.

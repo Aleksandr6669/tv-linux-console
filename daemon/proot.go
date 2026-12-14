@@ -12,33 +12,35 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/ulikunitz/xz"
 )
 
 const (
-	alpineArmv7URL       = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/armv7/alpine-minirootfs-3.21.10-armv7.tar.gz"
-	alpineAarch64URL     = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.10-aarch64.tar.gz"
+	debianArmhfURL       = "https://github.com/termux/proot-distro/releases/download/v4.29.0/debian-trixie-arm-pd-v4.29.0.tar.xz"
+	debianAarch64URL     = "https://github.com/termux/proot-distro/releases/download/v4.29.0/debian-trixie-aarch64-pd-v4.29.0.tar.xz"
 	tailscaleJSONURL     = "https://pkgs.tailscale.com/stable/?mode=json"
 	tailscaleArmFallback = "https://pkgs.tailscale.com/stable/tailscale_1.106.5_arm.tgz"
 	tailscale64Fallback  = "https://pkgs.tailscale.com/stable/tailscale_1.106.5_arm64.tgz"
-	readyMarkerFile      = ".tvlinux_alpine_ready_v2"
+	readyMarkerFile      = ".tvlinux_debian_ready_v2"
 )
 
 func isArm64() bool {
 	return runtime.GOARCH == "arm64"
 }
 
-func alpineRootfsURL() string {
+func debianRootfsURL() string {
 	if isArm64() {
-		return alpineAarch64URL
+		return debianAarch64URL
 	}
-	return alpineArmv7URL
+	return debianArmhfURL
 }
 
 func archDisplayName() string {
 	if isArm64() {
-		return "Alpine Linux ARM64 (aarch64)"
+		return "Debian 13 ARM64 (aarch64)"
 	}
-	return "Alpine Linux ARMv7 (32-bit)"
+	return "Debian 13 ARMv7 (armhf)"
 }
 
 type Config struct {
@@ -263,7 +265,7 @@ func downloadWithProgress(client *http.Client, url, dstPath string, logf func(st
 			downloaded += int64(n)
 			if total > 0 {
 				pct := int(downloaded * 100 / total)
-				if pct != lastPct && (pct%10 == 0 || pct == 100) {
+				if pct != lastPct && (pct%5 == 0 || pct == 100) {
 					lastPct = pct
 					logf(fmt.Sprintf("\r  [%3d%%] %.1f / %.1f MB", pct, float64(downloaded)/1048576, float64(total)/1048576))
 				}
@@ -283,19 +285,18 @@ func downloadWithProgress(client *http.Client, url, dstPath string, logf func(st
 	return os.Rename(tmpPath, dstPath)
 }
 
-func extractTarGZRootfs(archivePath, destRoot string, logf func(string)) error {
+func extractTarXZRootfs(archivePath, destRoot string, logf func(string)) error {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	gzr, err := gzip.NewReader(f)
+	xzr, err := xz.NewReader(f)
 	if err != nil {
-		return fmt.Errorf("gzip reader: %w", err)
+		return fmt.Errorf("xz reader: %w", err)
 	}
-	defer gzr.Close()
-	tr := tar.NewReader(gzr)
+	tr := tar.NewReader(xzr)
 
 	var count int
 	type deferredLink struct {
@@ -313,12 +314,17 @@ func extractTarGZRootfs(archivePath, destRoot string, logf func(string)) error {
 			return fmt.Errorf("tar read: %w", err)
 		}
 
-		relPath := filepath.Clean(strings.TrimPrefix(strings.TrimPrefix(hdr.Name, "./"), "/"))
-		if relPath == "" || relPath == "." || strings.HasPrefix(relPath, "..") {
+		// Strip leading top-level directory (e.g. "debian-trixie-aarch64/" or "debian-trixie-arm/")
+		cleanName := filepath.Clean(strings.TrimPrefix(hdr.Name, "./"))
+		parts := strings.SplitN(cleanName, string(os.PathSeparator), 2)
+		if len(parts) < 2 || parts[1] == "" || parts[1] == "." {
+			continue
+		}
+		relPath := parts[1]
+		if strings.HasPrefix(relPath, "..") {
 			continue
 		}
 
-		// Skip /dev device nodes (proot binds host /dev)
 		if relPath == "dev" || strings.HasPrefix(relPath, "dev/") {
 			if hdr.Typeflag == tar.TypeDir {
 				_ = os.MkdirAll(filepath.Join(destRoot, relPath), 0o755)
@@ -349,17 +355,17 @@ func extractTarGZRootfs(archivePath, destRoot string, logf func(string)) error {
 			_ = os.Remove(dst)
 			_ = os.Symlink(hdr.Linkname, dst)
 		case tar.TypeLink:
-			lrel := filepath.Clean(strings.TrimPrefix(strings.TrimPrefix(hdr.Linkname, "./"), "/"))
-			if lrel != "" && !strings.HasPrefix(lrel, "..") {
+			lparts := strings.SplitN(filepath.Clean(strings.TrimPrefix(hdr.Linkname, "./")), string(os.PathSeparator), 2)
+			if len(lparts) == 2 {
 				hardlinks = append(hardlinks, deferredLink{
-					target: filepath.Join(destRoot, lrel),
+					target: filepath.Join(destRoot, lparts[1]),
 					link:   dst,
 				})
 			}
 		}
 
 		count++
-		if count%500 == 0 {
+		if count%1500 == 0 {
 			logf(fmt.Sprintf("\r  Extracted %d files...", count))
 		}
 	}

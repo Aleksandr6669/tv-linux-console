@@ -37,11 +37,12 @@ func main() {
 
 	httpClient := configureAndroidNetworking()
 	hub := NewTerminalHub(cfg, httpClient)
+	assistant := NewAssistantManager(hub)
 	hub.StartLifecycle()
 
 	mux := http.NewServeMux()
 
-	// WebSocket terminal endpoint
+	// WebSocket terminal + assistant live event endpoint
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
@@ -77,7 +78,6 @@ func main() {
 			case "input":
 				_ = hub.WriteInput([]byte(ctrl.Data))
 			case "resize":
-				// Let TV WebView dictate size if connected, or allow web resize if no TV connected
 				hub.Resize(ctrl.Cols, ctrl.Rows)
 			}
 		}
@@ -87,7 +87,105 @@ func main() {
 	mux.HandleFunc("/api/info", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(hub.GetStatusInfo())
+		info := hub.GetStatusInfo()
+		info["assistant_running"] = assistant.IsRunning()
+		_ = json.NewEncoder(w).Encode(info)
+	})
+
+	// Assistant: submit voice/text prompt to Antigravity OS
+	mux.HandleFunc("/api/ask", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"running": assistant.IsRunning(),
+				"history": assistant.GetHistory(),
+			})
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Prompt  string `json:"prompt"`
+			NewChat bool   `json:"new_chat"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if err := assistant.Ask(req.Prompt, req.NewChat); err != nil {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	mux.HandleFunc("/api/ask/cancel", func(w http.ResponseWriter, r *http.Request) {
+		assistant.Cancel()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	mux.HandleFunc("/api/ask/reset", func(w http.ResponseWriter, r *http.Request) {
+		assistant.ResetConversation()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	// MCP servers config endpoint
+	mux.HandleFunc("/api/mcp", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(map[string]any{"mcpServers": cfg.GetMCPServers()})
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			MCPServers map[string]any `json:"mcpServers"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil {
+			http.Error(w, "invalid JSON", http.StatusBadRequest)
+			return
+		}
+		if req.MCPServers == nil {
+			req.MCPServers = map[string]any{}
+		}
+		if err := cfg.SaveMCPServers(req.MCPServers); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	// Optional Remote 64-bit Brain over Tailscale SSH (empty = local Debian on TV)
+	mux.HandleFunc("/api/brain", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(map[string]any{"host": cfg.GetBrainHost()})
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Host string `json:"host"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if err := cfg.SetBrainHost(req.Host); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		assistant.ResetConversation()
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "host": cfg.GetBrainHost()})
 	})
 
 	// Inject text / paste OAuth code straight into active terminal PTY
@@ -154,7 +252,6 @@ func main() {
 				out, err := hub.RunQuickLinuxCmd(20*time.Second, args...)
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": err == nil, "output": out})
 			} else {
-				// Interactive Tailscale login: run in background, capture AuthURL and push to QR overlay
 				go func() {
 					cmd := hub.cfg.BuildPRootCommand("/root", args...)
 					out, _ := cmd.CombinedOutput()
@@ -162,7 +259,6 @@ func main() {
 						hub.SetAuthPrompt(m, "tailscale")
 					}
 				}()
-				// Also poll status for AuthURL over next few seconds
 				go func() {
 					for i := 0; i < 8; i++ {
 						time.Sleep(1 * time.Second)
@@ -216,7 +312,7 @@ func main() {
 		}
 	})
 
-	// Static web terminal files
+	// Static web UI files
 	if cfg.WebDir != "" {
 		fs := http.FileServer(http.Dir(cfg.WebDir))
 		mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -238,6 +334,7 @@ func main() {
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
+		assistant.Cancel()
 		hub.KillActiveSession()
 		_ = srv.Close()
 		os.Exit(0)
