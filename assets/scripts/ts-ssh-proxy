@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Smart SSH ProxyCommand: uses embedded Tailscale userspace nc when available,
+# otherwise falls back to direct TCP connection (e.g. when Android system Tailscale VPN is active).
+HOST="$1"
+PORT="$2"
+SOCK="/run/tailscale/tailscaled.sock"
+
+if [ -S "$SOCK" ] && /usr/local/bin/tailscale --socket="$SOCK" status >/dev/null 2>&1; then
+    exec /usr/local/bin/tailscale --socket="$SOCK" nc "$HOST" "$PORT"
+fi
+
+exec nc "$HOST" "$PORT"

@@ -1,0 +1,10 @@
+build/
+jniLibs/
+assets/web/xterm.js
+assets/web/xterm.css
+assets/web/addon-fit.js
+assets/web/qrcode.js
+daemon/cacert.pem
+*.keystore
+__pycache__/
+*.pyc

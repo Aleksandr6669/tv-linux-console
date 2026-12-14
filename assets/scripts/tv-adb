@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CMD="${1:-status}"
+shift || true
+
+case "$CMD" in
+    connect)
+        ADDR="${1:-127.0.0.1:5555}"
+        exec adb connect "$ADDR"
+        ;;
+    pair)
+        if [ $# -lt 2 ]; then
+            echo "Usage: tv-adb pair <ip:port> <6-digit-code>"
+            exit 1
+        fi
+        exec adb pair "$1" "$2"
+        ;;
+    install)
+        TARGET="${1:-}"
+        if [ -z "$TARGET" ]; then
+            echo "Usage: tv-adb install <path-to.apk | https://url/app.apk>"
+            exit 1
+        fi
+        if [[ "$TARGET" =~ ^https?:// ]]; then
+            TMP_APK="/tmp/tv_install_$(date +%s).apk"
+            echo "Downloading $TARGET..."
+            curl -fSL "$TARGET" -o "$TMP_APK"
+            adb install -r "$TMP_APK"
+            rm -f "$TMP_APK"
+        else
+            adb install -r "$TARGET"
+        fi
+        ;;
+    status|devices)
+        exec adb devices -l
+        ;;
+    *)
+        exec adb "$CMD" "$@"
+        ;;
+esac

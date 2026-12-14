@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>TV Linux</title>
+<link rel="stylesheet" href="/xterm.css">
+<style>
+  :root {
+    --bg: #0a0c10;
+    --surface: #131722;
+    --surface2: #1c2233;
+    --border: #2a334a;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #3b82f6;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+  }
+  body { display: flex; flex-direction: column; }
+
+  /* TV mode keeps the screen a pure, distraction-free terminal */
+  body.mode-tv .web-only { display: none !important; }
+  body.mode-web .tv-only { display: none !important; }
+
+  /* Top bar (Phone/Web only) */
+  #topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 8px 12px;
+    background: var(--surface); border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--amber); }
+  .dot.ok { background: var(--green); }
+  .dot.err { background: var(--red); }
+  .top-actions { display: flex; gap: 6px; }
+  .btn {
+    background: var(--surface2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 10px; font-size: 12px; cursor: pointer;
+    text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
+  }
+  .btn:hover, .btn:focus { border-color: var(--accent); outline: none; background: #232c42; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn-primary:hover, .btn-primary:focus { background: #2563eb; }
+
+  /* Web auth banner */
+  #web-auth-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 12px; background: #14284b; border-bottom: 1px solid #2563eb;
+    font-size: 13px; flex-shrink: 0; flex-wrap: wrap;
+  }
+  #web-auth-banner.visible { display: flex; }
+
+  /* Terminal container */
+  #term-wrap {
+    flex: 1 1 auto; min-height: 0; width: 100%;
+    padding: 6px 8px; background: var(--bg); position: relative;
+  }
+  body.mode-tv #term-wrap { padding: 10px 14px; }
+  #terminal { width: 100%; height: 100%; }
+  .xterm-viewport::-webkit-scrollbar { width: 6px; }
+  .xterm-viewport::-webkit-scrollbar-thumb { background: #2b3448; border-radius: 3px; }
+
+  /* Mobile bottom bar (Phone/Web only) */
+  #mobile-bar {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 8px 10px; background: var(--surface);
+    border-top: 1px solid var(--border); flex-shrink: 0;
+  }
+  .input-row { display: flex; gap: 6px; }
+  #cmd-input {
+    flex: 1; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 9px 10px; font-size: 14px; font-family: monospace;
+  }
+  #cmd-input:focus { outline: none; border-color: var(--accent); }
+  .keys-row {
+    display: flex; gap: 5px; overflow-x: auto; padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .key-btn {
+    background: var(--surface2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 5px;
+    padding: 6px 10px; font-size: 12px; font-family: monospace;
+    white-space: nowrap; cursor: pointer; flex-shrink: 0;
+  }
+  .key-btn:active { background: var(--accent); }
+
+  /* TV Auth QR Toast (auto-appears ONLY when Google/Tailscale login URL is printed) */
+  #tv-auth-card {
+    display: none; position: fixed; right: 20px; bottom: 20px; z-index: 40;
+    background: rgba(15, 20, 32, 0.96); border: 2px solid var(--accent);
+    border-radius: 14px; padding: 16px; width: 290px;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.7);
+  }
+  #tv-auth-card.visible { display: block; }
+  #tv-auth-title { font-size: 15px; font-weight: 700; margin-bottom: 8px; color: #fff; }
+  #tv-auth-qr {
+    background: #fff; padding: 10px; border-radius: 10px;
+    display: flex; justify-content: center; align-items: center; margin-bottom: 10px;
+  }
+  #tv-auth-qr img, #tv-auth-qr canvas { max-width: 210px; max-height: 210px; width: 100%; height: auto; display: block; }
+  .qr-hint { font-size: 12px; color: var(--muted); line-height: 1.4; }
+  .qr-hint strong { color: #e6edf3; font-family: monospace; }
+
+  /* TV Remote Overlay Menu (hidden until Menu / F1 is pressed) */
+  #tv-menu {
+    display: none; position: fixed; inset: 0; z-index: 50;
+    background: rgba(6, 8, 14, 0.82); backdrop-filter: blur(6px);
+    align-items: center; justify-content: center;
+  }
+  #tv-menu.visible { display: flex; }
+  .menu-box {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 16px; padding: 24px; width: 720px; max-width: 92vw;
+    display: grid; grid-template-columns: 240px 1fr; gap: 24px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.8);
+  }
+  .menu-qr-wrap {
+    background: #fff; padding: 12px; border-radius: 12px;
+    display: flex; align-items: center; justify-content: center;
+    margin: 10px 0;
+  }
+  .menu-qr-wrap img, .menu-qr-wrap canvas { width: 200px; height: 200px; display: block; }
+  .menu-info { font-size: 13px; color: var(--muted); line-height: 1.5; margin-bottom: 14px; }
+  .menu-info code {
+    background: var(--bg); color: #93c5fd; padding: 2px 6px;
+    border-radius: 4px; font-family: monospace; font-size: 12px;
+  }
+  .menu-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .menu-btn {
+    background: var(--surface2); color: var(--text);
+    border: 2px solid var(--border); border-radius: 10px;
+    padding: 12px 14px; font-size: 14px; font-weight: 600;
+    cursor: pointer; text-align: left;
+  }
+  .menu-btn:focus, .menu-btn:hover {
+    border-color: var(--accent); background: #22304f; outline: none;
+  }
+
+  /* Web Setup Drawer */
+  #drawer-backdrop {
+    display: none; position: fixed; inset: 0; z-index: 60;
+    background: rgba(0,0,0,0.65); align-items: flex-end; justify-content: center;
+  }
+  #drawer-backdrop.visible { display: flex; }
+  .drawer {
+    background: var(--surface); border-top: 1px solid var(--border);
+    border-radius: 16px 16px 0 0; padding: 18px; width: 100%; max-width: 560px;
+    max-height: 85vh; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
+  }
+  .card {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .card h3 { font-size: 14px; color: #fff; }
+  .card p, .card pre { font-size: 12px; color: var(--muted); white-space: pre-wrap; word-break: break-all; }
+  .form-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .form-row input {
+    flex: 1; min-width: 120px; background: var(--surface); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 13px;
+  }
+</style>
+</head>
+<body>
+
+  <!-- Web/Phone Top Bar -->
+  <div id="topbar" class="web-only">
+    <div class="brand">
+      <span id="status-dot" class="dot"></span>
+      <span>TV Linux</span>
+      <span id="top-ip" style="font-size:12px;color:var(--muted);font-family:monospace;"></span>
+    </div>
+    <div class="top-actions">
+      <button class="btn" onclick="openDrawer()">Tailscale / ADB</button>
+      <button class="btn" onclick="doAction('restart_agy')">agy</button>
+      <button class="btn" onclick="doAction('open_shell')">bash</button>
+    </div>
+  </div>
+
+  <!-- Web/Phone Auto Auth Banner -->
+  <div id="web-auth-banner" class="web-only">
+    <span id="web-auth-label">Требуется вход</span>
+    <div style="display:flex;gap:6px;">
+      <a id="web-auth-link" class="btn btn-primary" href="#" target="_blank" rel="noopener">Открыть вход ↗</a>
+      <button class="btn" onclick="doAction('dismiss_auth')">Скрыть</button>
+    </div>
+  </div>
+
+  <!-- Main Fullscreen Terminal -->
+  <div id="term-wrap">
+    <div id="terminal"></div>
+  </div>
+
+  <!-- Web/Phone Mobile Input & Special Keys Bar -->
+  <div id="mobile-bar" class="web-only">
+    <div class="input-row">
+      <input id="cmd-input" type="text" placeholder="Вставить код Google или ввести команду..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+      <button class="btn btn-primary" onclick="sendInputBar(true)">Отправить ↵</button>
+    </div>
+    <div class="keys-row">
+      <button class="key-btn" onclick="sendRaw('\r')">Enter</button>
+      <button class="key-btn" onclick="sendRaw('\x1b')">Esc</button>
+      <button class="key-btn" onclick="sendRaw('\t')">Tab</button>
+      <button class="key-btn" onclick="sendRaw('\x1b[Z')">Shift+Tab</button>
+      <button class="key-btn" onclick="sendRaw('\x03')">Ctrl+C</button>
+      <button class="key-btn" onclick="sendRaw('\x04')">Ctrl+D</button>
+      <button class="key-btn" onclick="sendRaw('\x1b[A')">↑</button>
+      <button class="key-btn" onclick="sendRaw('\x1b[B')">↓</button>
+      <button class="key-btn" onclick="sendRaw('\x1b[D')">←</button>
+      <button class="key-btn" onclick="sendRaw('\x1b[C')">→</button>
+    </div>
+  </div>
+
+  <!-- TV Auto QR Card (appears only when Google/Tailscale login URL is detected) -->
+  <div id="tv-auth-card" class="tv-only">
+    <div id="tv-auth-title">Вход через Google</div>
+    <div id="tv-auth-qr"></div>
+    <div class="qr-hint">
+      1. Сканируй QR телефоном и войди.<br>
+      2. Чтобы вставить код с телефона, открой:<br>
+      <strong id="tv-auth-web-url">http://...</strong>
+    </div>
+  </div>
+
+  <!-- TV Remote Overlay Menu (toggled with Menu / F1) -->
+  <div id="tv-menu" class="tv-only">
+    <div class="menu-box">
+      <div>
+        <div style="font-size:16px;font-weight:700;">Управление с телефона</div>
+        <div class="menu-qr-wrap" id="menu-web-qr"></div>
+        <div style="font-size:12px;color:var(--muted);text-align:center;">
+          Открой в браузере телефона:<br>
+          <code id="menu-web-url" style="color:#93c5fd;">—</code>
+        </div>
+      </div>
+      <div>
+        <div style="font-size:18px;font-weight:700;margin-bottom:10px;">TV Linux — Быстрое меню</div>
+        <div class="menu-info" id="menu-status">Загрузка статуса...</div>
+        <div class="menu-btns">
+          <button class="menu-btn" onclick="menuAction('restart_agy')">Запустить Antigravity</button>
+          <button class="menu-btn" onclick="menuAction('open_shell')">Открыть Bash</button>
+          <button class="menu-btn" onclick="menuAction('tailscale_up')">Войти в Tailscale</button>
+          <button class="menu-btn" onclick="menuAction('adb_connect')">Подключить ADB</button>
+          <button class="menu-btn" onclick="menuAction('retry_setup')">Повторить установку</button>
+          <button class="menu-btn" onclick="toggleTvMenu(false)">Закрыть (Back)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Web Setup Drawer -->
+  <div id="drawer-backdrop" class="web-only" onclick="if(event.target===this) closeDrawer()">
+    <div class="drawer">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong style="font-size:16px;">Настройка ТВ: Tailscale, ADB, SSH</strong>
+        <button class="btn" onclick="closeDrawer()">Закрыть</button>
+      </div>
+
+      <div class="card">
+        <h3>Tailscale VPN (встроенный)</h3>
+        <pre id="drawer-ts-status">Проверка...</pre>
+        <div class="form-row">
+          <input id="ts-key-input" type="password" placeholder="tskey-auth-... (необязательно)">
+          <button class="btn btn-primary" onclick="connectTailscale()">Подключить</button>
+        </div>
+        <div style="font-size:11px;color:var(--muted);">Оставь поле пустым и нажми «Подключить», чтобы войти по ссылке без ключа.</div>
+      </div>
+
+      <div class="card">
+        <h3>ADB управление телевизором</h3>
+        <pre id="drawer-adb-status">Проверка...</pre>
+        <div class="form-row">
+          <input id="adb-addr-input" type="text" value="127.0.0.1:5555" placeholder="IP:Port (напр. 127.0.0.1:5555)">
+          <button class="btn btn-primary" onclick="adbConnect()">Connect</button>
+        </div>
+        <div class="form-row">
+          <input id="adb-pair-addr" type="text" placeholder="Pair IP:Port (Android 11+)">
+          <input id="adb-pair-code" type="text" placeholder="6-значный код">
+          <button class="btn" onclick="adbPair()">Pair</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>SSH доступ к телевизору</h3>
+        <pre id="drawer-ssh-info">—</pre>
+      </div>
+    </div>
+  </div>
+
+<script src="/xterm.js"></script>
+<script src="/addon-fit.js"></script>
+<script src="/qrcode.js"></script>
+<script>
+(function() {
+  const params = new URLSearchParams(location.search);
+  const isTV = params.get('mode') === 'tv';
+  document.body.classList.add(isTV ? 'mode-tv' : 'mode-web');
+
+  const term = new Terminal({
+    cursorBlink: true,
+    fontSize: isTV ? 17 : 13,
+    fontFamily: '"JetBrains Mono", "Fira Code", "DejaVu Sans Mono", Menlo, Consolas, monospace',
+    theme: {
+      background: '#0a0c10',
+      foreground: '#e6edf3',
+      cursor: '#3b82f6',
+      selectionBackground: 'rgba(59,130,246,0.35)'
+    },
+    scrollback: 3000,
+    convertEol: false
+  });
+  const fitAddon = new FitAddon.FitAddon();
+  term.loadAddon(fitAddon);
+  term.open(document.getElementById('terminal'));
+
+  function fitAndSync() {
+    try {
+      fitAddon.fit();
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      }
+    } catch (e) {}
+  }
+
+  let ws = null;
+  let reconnectTimer = null;
+  let cachedInfo = null;
+
+  function renderQR(el, text) {
+    el.innerHTML = '';
+    if (!text) return;
+    try {
+      const qr = qrcode(0, 'M');
+      qr.addData(text);
+      qr.make();
+      el.innerHTML = qr.createImgTag(5, 4);
+    } catch (e) {
+      try {
+        const qr = qrcode(0, 'L');
+        qr.addData(text);
+        qr.make();
+        el.innerHTML = qr.createImgTag(4, 2);
+      } catch (e2) {
+        el.textContent = text;
+      }
+    }
+  }
+
+  function setDot(cls) {
+    const dot = document.getElementById('status-dot');
+    if (!dot) return;
+    dot.className = 'dot ' + (cls || '');
+  }
+
+  function showAuthPrompt(url, kind) {
+    const label = kind === 'tailscale' ? 'Вход в Tailscale' : 'Вход через Google (Antigravity)';
+    if (isTV) {
+      document.getElementById('tv-auth-title').textContent = label;
+      renderQR(document.getElementById('tv-auth-qr'), url);
+      const webUrl = getPrimaryWebUrl();
+      document.getElementById('tv-auth-web-url').textContent = webUrl || 'http://<TV-IP>:7681';
+      document.getElementById('tv-auth-card').classList.add('visible');
+    } else {
+      document.getElementById('web-auth-label').textContent = label;
+      document.getElementById('web-auth-link').href = url;
+      document.getElementById('web-auth-banner').classList.add('visible');
+    }
+  }
+
+  function clearAuthPrompt() {
+    document.getElementById('tv-auth-card').classList.remove('visible');
+    document.getElementById('web-auth-banner').classList.remove('visible');
+  }
+
+  function getPrimaryWebUrl() {
+    if (!cachedInfo || !cachedInfo.lan_ips || !cachedInfo.lan_ips.length) return '';
+    return 'http://' + cachedInfo.lan_ips[0] + ':' + (cachedInfo.web_port || 7681);
+  }
+
+  function connectWS() {
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    ws = new WebSocket(proto + location.host + '/ws?mode=' + (isTV ? 'tv' : 'web'));
+    ws.binaryType = 'arraybuffer';
+
+    ws.onopen = () => {
+      setDot('ok');
+      fitAndSync();
+      if (isTV) term.focus();
+    };
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        term.write(new Uint8Array(ev.data));
+        return;
+      }
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'auth_url' && msg.url) {
+          showAuthPrompt(msg.url, msg.kind);
+        } else if (msg.type === 'auth_clear') {
+          clearAuthPrompt();
+        } else if (msg.type === 'state' && msg.state === 'error') {
+          setDot('err');
+        }
+      } catch (e) {}
+    };
+    ws.onclose = () => {
+      setDot('');
+      reconnectTimer = setTimeout(connectWS, 1500);
+    };
+    ws.onerror = () => {
+      setDot('err');
+    };
+  }
+
+  term.onData((data) => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'input', data: data }));
+    }
+  });
+
+  window.addEventListener('resize', fitAndSync);
+
+  async function refreshInfo() {
+    try {
+      const r = await fetch('/api/info');
+      cachedInfo = await r.json();
+      const webUrl = getPrimaryWebUrl();
+      const topIp = document.getElementById('top-ip');
+      if (topIp) {
+        const tsIp = cachedInfo.tailscale && cachedInfo.tailscale.ip ? (' | TS ' + cachedInfo.tailscale.ip) : '';
+        topIp.textContent = (cachedInfo.lan_ips && cachedInfo.lan_ips[0] ? cachedInfo.lan_ips[0] : '') + tsIp;
+      }
+      if (cachedInfo.auth_prompt && cachedInfo.auth_prompt.url) {
+        showAuthPrompt(cachedInfo.auth_prompt.url, cachedInfo.auth_prompt.kind);
+      }
+      updateMenuInfo();
+      updateDrawerInfo();
+    } catch (e) {}
+  }
+
+  function updateMenuInfo() {
+    if (!cachedInfo) return;
+    const webUrl = getPrimaryWebUrl() || 'Нет сети';
+    document.getElementById('menu-web-url').textContent = webUrl;
+    if (cachedInfo.lan_ips && cachedInfo.lan_ips.length) {
+      renderQR(document.getElementById('menu-web-qr'), webUrl);
+    }
+    const ts = cachedInfo.tailscale || {};
+    const tsLine = ts.ip ? (ts.backend_state + ' (' + ts.ip + ')') : (ts.backend_state || 'Не подключён');
+    const sshIp = ts.ip || (cachedInfo.lan_ips && cachedInfo.lan_ips[0]) || '<TV-IP>';
+    document.getElementById('menu-status').innerHTML =
+      'LAN IP: <code>' + ((cachedInfo.lan_ips || []).join(', ') || '—') + '</code><br>' +
+      'Tailscale: <code>' + tsLine + '</code><br>' +
+      'SSH вход на ТВ: <code>ssh -p 8022 root@' + sshIp + '</code> (пароль: <code>tvlinux</code>)';
+  }
+
+  function updateDrawerInfo() {
+    if (!cachedInfo) return;
+    const ts = cachedInfo.tailscale || {};
+    let tsText = 'Статус: ' + (ts.backend_state || 'Unavailable');
+    if (ts.ip) tsText += '\nIP: ' + ts.ip + ' (' + (ts.hostname || 'tv-linux') + ')';
+    if (ts.peers && ts.peers.length) {
+      tsText += '\nУстройства:\n' + ts.peers.map(p => '  ' + (p.online ? '● ' : '○ ') + p.hostname + '  ' + p.ip).join('\n');
+    }
+    document.getElementById('drawer-ts-status').textContent = tsText;
+    document.getElementById('drawer-adb-status').textContent = cachedInfo.adb_devices || 'Нет подключённых ADB устройств';
+    const sshIp = ts.ip || (cachedInfo.lan_ips && cachedInfo.lan_ips[0]) || '<TV-IP>';
+    document.getElementById('drawer-ssh-info').textContent =
+      'ssh -p 8022 root@' + sshIp + '\nПароль по умолчанию: tvlinux (смени командой passwd)';
+  }
+
+  window.sendRaw = function(str) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'input', data: str }));
+    }
+  };
+
+  window.sendInputBar = async function(withEnter) {
+    const inp = document.getElementById('cmd-input');
+    const text = inp.value;
+    if (!text && !withEnter) return;
+    await fetch('/api/input', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: text, enter: !!withEnter })
+    });
+    inp.value = '';
+    term.focus();
+  };
+
+  const cmdInp = document.getElementById('cmd-input');
+  if (cmdInp) {
+    cmdInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        window.sendInputBar(true);
+      }
+    });
+  }
+
+  window.doAction = async function(action, extra) {
+    const r = await fetch('/api/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({ action: action }, extra || {}))
+    });
+    const res = await r.json().catch(() => ({}));
+    if (action === 'dismiss_auth') clearAuthPrompt();
+    setTimeout(refreshInfo, 800);
+    return res;
+  };
+
+  window.toggleTvMenu = function(force) {
+    const el = document.getElementById('tv-menu');
+    const show = typeof force === 'boolean' ? force : !el.classList.contains('visible');
+    if (show) {
+      refreshInfo();
+      el.classList.add('visible');
+      const first = el.querySelector('.menu-btn');
+      if (first) first.focus();
+    } else {
+      el.classList.remove('visible');
+      term.focus();
+    }
+  };
+
+  window.menuAction = async function(act) {
+    await window.doAction(act);
+    window.toggleTvMenu(false);
+  };
+
+  window.openDrawer = function() {
+    refreshInfo();
+    document.getElementById('drawer-backdrop').classList.add('visible');
+  };
+  window.closeDrawer = function() {
+    document.getElementById('drawer-backdrop').classList.remove('visible');
+  };
+
+  window.connectTailscale = async function() {
+    const key = document.getElementById('ts-key-input').value.trim();
+    const res = await window.doAction('tailscale_up', { auth_key: key });
+    if (res.output) document.getElementById('drawer-ts-status').textContent = res.output;
+    document.getElementById('ts-key-input').value = '';
+  };
+
+  window.adbConnect = async function() {
+    const addr = document.getElementById('adb-addr-input').value.trim();
+    const res = await window.doAction('adb_connect', { addr: addr });
+    if (res.output) document.getElementById('drawer-adb-status').textContent = res.output;
+  };
+
+  window.adbPair = async function() {
+    const addr = document.getElementById('adb-pair-addr').value.trim();
+    const code = document.getElementById('adb-pair-code').value.trim();
+    const res = await window.doAction('adb_pair', { addr: addr, code: code });
+    if (res.output) document.getElementById('drawer-adb-status').textContent = res.output;
+  };
+
+  // Exposed for Android MainActivity remote keys (Menu / Back)
+  window.__tvToggleMenu = () => window.toggleTvMenu();
+  window.__tvHandleBack = () => {
+    const menu = document.getElementById('tv-menu');
+    if (menu.classList.contains('visible')) {
+      window.toggleTvMenu(false);
+      return true;
+    }
+    const authCard = document.getElementById('tv-auth-card');
+    if (authCard.classList.contains('visible')) {
+      window.doAction('dismiss_auth');
+      return true;
+    }
+    return false;
+  };
+
+  document.addEventListener('keydown', (e) => {
+    if (isTV && e.key === 'F1') {
+      e.preventDefault();
+      window.toggleTvMenu();
+    }
+  });
+
+  connectWS();
+  refreshInfo();
+  setInterval(refreshInfo, 6000);
+  setTimeout(fitAndSync, 250);
+})();
+</script>
+</body>
+</html>
